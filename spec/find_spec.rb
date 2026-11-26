@@ -149,17 +149,25 @@ describe 'find' do
             ])
     end
 
-    it 'only searches for hidden files when hidden is used' do
+    it 'includes hidden files and files in hidden directories when hidden is used' do
         expect(run_script("files hidden in #{TMP_DIR}"))
             .to match_array([
                 "#{TMP_DIR}/.env",
-                "#{TMP_DIR}/docs/.draft.md"
+                "#{TMP_DIR}/docs/.draft.md",
+                "#{TMP_DIR}/.config/settings.ini"
             ])
     end
 
-    it 'finds visble files in hidden directories' do
-        expect(run_script("files visible in #{TMP_DIR}"))
-            .to include("#{TMP_DIR}/.config/settings.ini")
+    it 'excludes files in hidden directories when visible is used' do
+        result = run_script("files visible in #{TMP_DIR}")
+        expect(result).to include("#{TMP_DIR}/README.md")
+        expect(result).not_to include("#{TMP_DIR}/.config/settings.ini")
+    end
+
+    it 'includes visible folders in hidden directories when hidden is used' do
+        FileUtils.mkdir_p("#{TMP_DIR}/.config/nested")
+        expect(run_script("folders hidden in #{TMP_DIR}"))
+            .to include("#{TMP_DIR}/.config/nested")
     end
 
     it 'only searches for visible folders when visible is used' do

@@ -1093,13 +1093,24 @@ static bool path_within_lex(const char* parent, const char* child) {
     return clen == plen || child[plen] == '/';
 }
 
+/* entry_is_hidden:
+ *     - name: The entry name to check.
+ *     - inside_hidden_dir: Whether the entry was reached through a hidden directory.
+ *
+ * An entry is hidden if its own name starts with '.' or it lives inside a
+ * hidden directory. */
+static bool entry_is_hidden(const char* name, bool inside_hidden_dir) {
+    return inside_hidden_dir || name[0] == '.';
+}
+
 /* count_directory:
  *     - path: The directory to check for files.
  *     - what: Whether to check files, folders, or both.
  *     - shallow: If true, do not use recursion.
+ *     - inside_hidden_dir: Whether this directory is itself hidden.
  *
  * Counts the number of items in the given directory with the given parameters. */
-static long count_directory(const char* path, CountWhat what, bool shallow, bool include_hidden, bool include_visible) {
+static long count_directory(const char* path, CountWhat what, bool shallow, bool include_hidden, bool include_visible, bool inside_hidden_dir) {
     // Open folder and read contents
     DIR* dir = opendir(path);
     if (!dir) return 0;
@@ -1112,7 +1123,7 @@ static long count_directory(const char* path, CountWhat what, bool shallow, bool
         if (folder_pointer(entry->d_name)) continue;
 
         // Filter by visibility.
-        bool is_hidden = entry->d_name[0] == '.';
+        bool is_hidden = entry_is_hidden(entry->d_name, inside_hidden_dir);
         if ((include_hidden && !is_hidden) || (include_visible && is_hidden)) continue;
 
         char* fullpath = join_path(path, entry->d_name);
@@ -1133,8 +1144,9 @@ static long count_directory(const char* path, CountWhat what, bool shallow, bool
         if (match) count++;
 
         // If shallow search is disabled and the item is a directory, recursive search.
-        if (!shallow && S_ISDIR(st.st_mode))
-            count += count_directory(fullpath, what, shallow, include_hidden, include_visible);
+        // A visible-only search never needs to descend into hidden directories.
+        if (!shallow && S_ISDIR(st.st_mode) && !(include_visible && is_hidden))
+            count += count_directory(fullpath, what, shallow, include_hidden, include_visible, is_hidden);
         free(fullpath);
     }
     closedir(dir);
@@ -1157,9 +1169,10 @@ static bool match_count(long actual, CompareOp op, long target) {
  *     - fullpath: The full path of the item being evaluated.
  *     - name: The entry name of the item being evaluated.
  *     - cond: The condition to evaluate.
+ *     - is_hidden: Whether the item is hidden (by name or by parent directory).
  *
  * Evaluates a single condition against an item, applying its negation if set. */
-static bool eval_condition(const char* fullpath, const char* name, const Condition* cond, bool include_hidden, bool include_visible) {
+static bool eval_condition(const char* fullpath, const char* name, const Condition* cond, bool include_hidden, bool include_visible, bool is_hidden) {
     bool met = false;
 
     switch (cond->type) {
@@ -1188,7 +1201,7 @@ static bool eval_condition(const char* fullpath, const char* name, const Conditi
         case CONDITION_FILE_CONTAINS: met = file_contains(fullpath, cond->value);  break;
         case CONDITION_FOLDER_CONTAINS: {
             met = match_count(
-                count_directory(fullpath, cond->count_what, cond->count_shallow, include_hidden, include_visible),
+                count_directory(fullpath, cond->count_what, cond->count_shallow, include_hidden, include_visible, is_hidden),
                 cond->compare_op,
                 cond->count_target
             );
@@ -1209,11 +1222,12 @@ static bool eval_condition(const char* fullpath, const char* name, const Conditi
  *     - path: The starting path to search.
  *     - command: The parameters/conditions of the search.
  *     - results: The array in which to store the results.
+ *     - inside_hidden_dir: Whether this directory was reached through a hidden directory.
  *
  * The recursive search algorithm, called by the search() function.
  * Starts from the given path, takes parameters from command, 
  * and stores the results in the given StringArray. */
-static void search_recursive(const char* path, FindCommand* command, StringArray* results) {
+static void search_recursive(const char* path, FindCommand* command, StringArray* results, bool inside_hidden_dir) {
     DIR* dir = opendir(path);
     if (!dir) return;
 
@@ -1228,13 +1242,16 @@ static void search_recursive(const char* path, FindCommand* command, StringArray
         struct stat st;
         if (lstat(fullpath, &st) != 0) { free(fullpath); continue; }
 
-        // Always recurse into subdirectories, regardless of the visibility filter,
-        // so hidden files nested inside visible directories are still found.
-        if (S_ISDIR(st.st_mode) && command->recursive)
-            search_recursive(fullpath, command, results);
+        // Entries inside a hidden directory count as hidden, even if their own
+        // name is visible.
+        bool is_hidden = entry_is_hidden(entry->d_name, inside_hidden_dir);
+
+        // A visible-only search never needs to descend into a hidden directory,
+        // since nothing below it can be visible.
+        if (S_ISDIR(st.st_mode) && command->recursive && !(command->include_visible && is_hidden))
+            search_recursive(fullpath, command, results, is_hidden);
 
         // Filter by visibility: skip hidden entries if only visible requested, and vice versa.
-        bool is_hidden = entry->d_name[0] == '.';
         if ((command->include_hidden && !is_hidden) || (command->include_visible && is_hidden)) { free(fullpath); continue; }
 
         // If the command has no conditions, it has automatically been met.
@@ -1242,7 +1259,7 @@ static void search_recursive(const char* path, FindCommand* command, StringArray
 
         // Combine conditions left to right, with no operator precedence.
         for (size_t c = 0; c < command->conditions.count; c++) {
-            bool met = eval_condition(fullpath, entry->d_name, &command->conditions.items[c], command->include_hidden, command->include_visible);
+            bool met = eval_condition(fullpath, entry->d_name, &command->conditions.items[c], command->include_hidden, command->include_visible, is_hidden);
             if (c == 0)
                 condition_met = met;
             else if (command->conditions.items[c].logic_op == LOGIC_AND)
@@ -1280,7 +1297,7 @@ StringArray search(FindCommand* command) {
     for (size_t i = 0; i < command->paths.count; i++) {
         if (!path_covered(&searched, command->paths.items[i])) {
             AddString(&searched, command->paths.items[i]);
-            search_recursive(command->paths.items[i], command, &results);
+            search_recursive(command->paths.items[i], command, &results, false);
         }
     }
     FreeList(&searched);
@@ -1491,8 +1508,10 @@ int help(int code) {
                 "    You cannot include both the hidden and visible flags\n\n"
 
                 "    shallow     Only search the specified directory (no recursion)\n"
-                "    visible     Only search visible files (Exclude hidden files)\n"
-                "    hidden      Only search hidden files (Exclude visible files)\n"
+                "    visible     Only search visible files (exclude hidden files and\n"
+                "                files inside hidden folders)\n"
+                "    hidden      Only search hidden files, including visible files\n"
+                "                inside hidden folders\n\n"
 
                 "PATHS\n"
                 "    in <dir> [and <dir>...]\n"
