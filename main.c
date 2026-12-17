@@ -59,6 +59,7 @@ typedef enum {
     ACTION_MOVE,
     ACTION_DELETE,
     ACTION_COPY,
+    ACTION_COUNT,
     ACTION_COMMAND
 } ActionType;
 
@@ -960,9 +961,8 @@ static char* expand_file_markers(const char* templ, const char* filepath) {
         size_t extra = flen - mlen;
         if (count > 0 && extra > (SIZE_MAX - tlen - 1) / count) return NULL;
         total = tlen + count * extra + 1;
-    } else {
+    } else
         total = tlen - count * (mlen - flen) + 1;
-    }
 
     char* out = malloc(total);
     if (!out) return NULL;
@@ -1130,7 +1130,10 @@ static long count_directory(const char* path, CountWhat what, bool shallow, bool
         if (!fullpath) continue;
 
         struct stat st;
-        if (lstat(fullpath, &st) != 0) { free(fullpath); continue; }
+        if (lstat(fullpath, &st) != 0) {
+            free(fullpath);
+            continue;
+        }
 
         // Evaluate the match based on the CountWhat value.
         bool match = false;
@@ -1188,13 +1191,15 @@ static bool eval_condition(const char* fullpath, const char* name, const Conditi
                 break;
             }
             // olderthan: mtime before the cutoff; newerthan: mtime after the cutoff
-            met = (cond->type == CONDITION_OLDERTHAN) ? st.st_mtime < cutoff : st.st_mtime > cutoff; break;
+            met = (cond->type == CONDITION_OLDERTHAN) ? st.st_mtime < cutoff : st.st_mtime > cutoff;
+            break;
         }
         case CONDITION_GREATERTHAN: case CONDITION_LESSTHAN: {
             int64_t nbytes = byte_count(fullpath);
             int64_t parsed = parse_bytes(cond->value);
             met = nbytes >= 0 && parsed >= 0 &&
-                (cond->type == CONDITION_GREATERTHAN ? nbytes > parsed : nbytes < parsed); break;
+                (cond->type == CONDITION_GREATERTHAN ? nbytes > parsed : nbytes < parsed);
+            break;
         }
         case CONDITION_EXECUTABLE:    met = is_executable(fullpath);               break;
         case CONDITION_PERM_BITS:     met = has_permission(fullpath, cond->value); break;
@@ -1203,8 +1208,7 @@ static bool eval_condition(const char* fullpath, const char* name, const Conditi
             met = match_count(
                 count_directory(fullpath, cond->count_what, cond->count_shallow, include_hidden, include_visible, is_hidden),
                 cond->compare_op,
-                cond->count_target
-            );
+                cond->count_target);
             break;
         }
         case CONDITION_CONTENTS_SIMILAR: {
@@ -1240,7 +1244,10 @@ static void search_recursive(const char* path, FindCommand* command, StringArray
         if (!fullpath) continue;
 
         struct stat st;
-        if (lstat(fullpath, &st) != 0) { free(fullpath); continue; }
+        if (lstat(fullpath, &st) != 0) {
+            free(fullpath);
+            continue;
+        }
 
         // Entries inside a hidden directory count as hidden, even if their own
         // name is visible.
@@ -1252,7 +1259,10 @@ static void search_recursive(const char* path, FindCommand* command, StringArray
             search_recursive(fullpath, command, results, is_hidden);
 
         // Filter by visibility: skip hidden entries if only visible requested, and vice versa.
-        if ((command->include_hidden && !is_hidden) || (command->include_visible && is_hidden)) { free(fullpath); continue; }
+        if ((command->include_hidden && !is_hidden) || (command->include_visible && is_hidden)) {
+            free(fullpath);
+            continue;
+        }
 
         // If the command has no conditions, it has automatically been met.
         bool condition_met = true;
@@ -1322,6 +1332,11 @@ static int exec_action(FindCommand* command, StringArray* results) {
         return EXIT_SUCCESS;
     }
 
+    if (command->action == ACTION_COUNT) {
+        printf("%zu\n", results->count);
+        return EXIT_SUCCESS;
+    }
+
     // If the action is to delete files, give a confirmation before deleting files.
     if (command->action == ACTION_DELETE) {
         printf("Delete %zu %s? [y/N] ", results->count,
@@ -1345,7 +1360,10 @@ static int exec_action(FindCommand* command, StringArray* results) {
         for (size_t j = 0; j < results->count; j++) {
             bool covered = false;
             for (size_t k = 0; k < done.count; k++) {
-                if (path_within_lex(done.items[k], results->items[j])) { covered = true; break; }
+                if (path_within_lex(done.items[k], results->items[j])) {
+                    covered = true;
+                    break;
+                }
             }
             if (covered) continue;
             if (!delete(results->items[j])) {
@@ -1363,8 +1381,7 @@ static int exec_action(FindCommand* command, StringArray* results) {
         // Make the target directory if it does not exist (tolerate EEXIST).
         if (mkdir(command->action_value, 0755) != 0 && errno != EEXIST) {
             fprintf(stderr, "Could not make target directory for %s\n",
-                command->action == ACTION_MOVE ? "move" : "copy"
-            );
+                command->action == ACTION_MOVE ? "move" : "copy");
             return EXIT_FAILURE;
         }
 
@@ -1375,7 +1392,10 @@ static int exec_action(FindCommand* command, StringArray* results) {
         for (size_t j = 0; j < results->count; j++) {
             bool covered = false;
             for (size_t k = 0; k < done.count; k++) {
-                if (path_within_lex(done.items[k], results->items[j])) { covered = true; break; }
+                if (path_within_lex(done.items[k], results->items[j])) {
+                    covered = true;
+                    break;
+                }
             }
             if (covered) continue;
 
@@ -1384,8 +1404,7 @@ static int exec_action(FindCommand* command, StringArray* results) {
             if (!dest) {
                 fprintf(stderr, "Failed to %s: %s\n",
                     command->action == ACTION_MOVE ? "move" : "copy",
-                    results->items[j]
-                );
+                    results->items[j]);
                 continue;
             }
 
@@ -1397,8 +1416,7 @@ static int exec_action(FindCommand* command, StringArray* results) {
             if (!ok)
                 fprintf(stderr, "Failed to %s: %s\n",
                     command->action == ACTION_MOVE ? "move" : "copy",
-                    results->items[j]
-                );
+                    results->items[j]);
             else AddString(&done, results->items[j]);
             free(dest);
         }
@@ -1428,8 +1446,7 @@ static int exec_action(FindCommand* command, StringArray* results) {
                 args[k] = expand_file_markers(command->command_template.items[k], filepath);
                 if (!args[k]) {
                     perror("malloc");
-                    for (size_t m = 0; m < k; m++)
-                        free(args[m]);
+                    for (size_t m = 0; m < k; m++) free(args[m]);
                     free(args);
                     exp_ok = false;
                     break;
@@ -1468,9 +1485,7 @@ static int exec_action(FindCommand* command, StringArray* results) {
             }
 
             // Done! Free the template.
-            for (size_t k = 0; k < command->command_template.count; k++)
-                free(args[k]);
-
+            for (size_t k = 0; k < command->command_template.count; k++) free(args[k]);
             free(args);
         }
         return rc;
@@ -1582,6 +1597,7 @@ int help(int code) {
         case 16: return err("@prog@ <type> where <condition>:\n\n\"startswith\" and \"endswith\" can be separate words, but \"with\" was missing.\n");
         case 17: return err("@prog@ <type> where <condition>:\n\n\"greaterthan\" and \"lessthan\" can be separate words, but \"than\" was missing.\n");
         case 18: return err("@prog@ <type> where <condition>:\n\n\"olderthan\" and \"newerthan\" can be separate words, but \"than\" was missing.\n");
+        case 19: return err("@prog@ <type> then count:\n\nInvalid characters after \"count\".\n");
         default: return EXIT_FAILURE;
     }
 }
@@ -1993,6 +2009,12 @@ int main(int argc, char* argv[]) {
                     state = STATE_DONE;
                     break;
                 }
+                else if (str_equals(argv[i], "count")) {
+                    command.action = ACTION_COUNT;
+                    if (++i != argc) return help(19);
+                    state = STATE_DONE;
+                    break;
+                }
                 else if (str_equals(argv[i], "command")) {
                     command.action = ACTION_COMMAND;
                     i++;
@@ -2009,7 +2031,6 @@ int main(int argc, char* argv[]) {
 
                 if (++i != argc) return help(8);
                 else state = STATE_DONE;
-
                 break;
             }
             case STATE_DONE:
